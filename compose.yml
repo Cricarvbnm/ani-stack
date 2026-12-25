@@ -52,7 +52,7 @@ services:
 
   jellyfin:
     <<: *user-common
-    image: jellyfin/jellyfin:${JELLYFIN_TAG:-12.4}
+    image: jellyfin/jellyfin:${JELLYFIN_TAG:-10.11.10}
     environment: *common-env
     volumes:
       - ${CONFIG_DIR:-./config}/jellyfin/config:/config
