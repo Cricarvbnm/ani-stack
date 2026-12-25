@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent
 COMPOSE_FILE = ROOT_DIR / "compose.yml"
-ENV_FILE = ROOT_DIR / ".env"
+DEFAULT_ENV_FILE = ROOT_DIR / ".env"
 ENV_EXAMPLE = ROOT_DIR / ".env.example"
 
 PORT_CHECKS = (
@@ -127,14 +127,14 @@ def normalize_input_path(raw: str) -> str:
     return raw
 
 
-def resolve_path(raw: str) -> Path:
+def resolve_path(raw: str, base_dir: Path) -> Path:
     path = Path(raw).expanduser()
     if not path.is_absolute():
-        path = ROOT_DIR / path
+        path = base_dir / path
     return path.resolve()
 
 
-def write_env_from_example(overrides: Dict[str, str]) -> None:
+def write_env_from_example(env_file: Path, overrides: Dict[str, str]) -> None:
     if not ENV_EXAMPLE.is_file():
         sys.exit(f"ERROR: template file not found: {ENV_EXAMPLE}")
     remaining = dict(overrides)
@@ -149,15 +149,16 @@ def write_env_from_example(overrides: Dict[str, str]) -> None:
         out_lines.append(raw_line)
     for key, val in remaining.items():
         out_lines.append(f"{key}={format_env_value(val)}")
-    ENV_FILE.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    print(f"[SEED] {ENV_FILE}")
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    print(f"[SEED] {env_file}")
 
 
-def load_config() -> Dict[str, str]:
-    if not ENV_FILE.is_file():
-        sys.exit(f"ERROR: {ENV_FILE} not found. Run ./setup.py first.")
+def load_config(env_file: Path) -> Dict[str, str]:
+    if not env_file.is_file():
+        sys.exit(f"ERROR: {env_file} not found. Run ./setup.py first.")
     defaults = parse_env_file(ENV_EXAMPLE)
-    current = parse_env_file(ENV_FILE)
+    current = parse_env_file(env_file)
     merged = dict(defaults)
     merged.update(current)
     return merged
@@ -503,9 +504,9 @@ def seed_anirss(
                 # ANI-RSS v4.1.4 expects qBittorrent's `qbt_` API key in password with empty user.
                 "downloadToolUsername": "",
                 "downloadToolPassword": api_key,
-                "downloadPathTemplate": "/media/anime/${title}/Season ${season}",
+                "downloadPathTemplate": "/media/anime/${title}/Season ${seasonFormat}",
                 "ovaDownloadPathTemplate": "/media/anime/${title}",
-                "completedPathTemplate": "/media/anime/${title}/Season ${season}",
+                "completedPathTemplate": "/media/anime/${title}/Season ${seasonFormat}",
                 "login": {
                     "username": user,
                     # ANI-RSS hashes WebUI login passwords with MD5; isDefault=False skips prompt.
@@ -762,20 +763,26 @@ def run_check(
         sys.exit(1)
 
 
-def cmd_setup() -> None:
+def cmd_setup(env_file: Path) -> None:
     container_bin, compose_cmd = detect_runtime()
     admin_user = os.environ.get("ADMIN_USER", "admin").strip() or "admin"
     admin_password = os.environ.get("ADMIN_PASSWORD", "")
 
-    if ENV_FILE.is_file():
-        print(f"Using existing {ENV_FILE}")
+    if env_file.is_file():
+        print(f"Using existing {env_file}")
     else:
         raw_media = input("Media directory [./media]: ").strip() or "./media"
         raw_config = input("Config directory [./config]: ").strip() or "./config"
         admin_password = getpass.getpass("Initial admin password (leave blank to auto-generate): ")
 
-        media_val = normalize_input_path(raw_media)
-        config_val = normalize_input_path(raw_config)
+        if env_file.parent != ROOT_DIR:
+            # Compose resolves relative bind-mount paths against compose.yml's directory,
+            # which fails when compose.yml lives in a read-only path such as /nix/store.
+            media_val = str(resolve_path(raw_media, env_file.parent))
+            config_val = str(resolve_path(raw_config, env_file.parent))
+        else:
+            media_val = normalize_input_path(raw_media)
+            config_val = normalize_input_path(raw_config)
 
         # Use 0:0 for rootless Podman (maps to host user); otherwise use current UID/GID
         # and warn on root/sudo instead of silently falling back to SUDO_UID.
@@ -790,19 +797,20 @@ def cmd_setup() -> None:
                 )
 
         write_env_from_example(
+            env_file,
             {
                 "MEDIA_DIR": media_val,
                 "CONFIG_DIR": config_val,
                 "PUID": puid,
                 "PGID": pgid,
-            }
+            },
         )
 
-    cfg = load_config()
+    cfg = load_config(env_file)
     # Abort before seeding configs so we never write files bound to a conflicting port.
     check_port_conflicts(cfg)
-    media_dir = resolve_path(cfg.get("MEDIA_DIR", "./media"))
-    config_dir = resolve_path(cfg.get("CONFIG_DIR", "./config"))
+    media_dir = resolve_path(cfg.get("MEDIA_DIR", "./media"), env_file.parent)
+    config_dir = resolve_path(cfg.get("CONFIG_DIR", "./config"), env_file.parent)
 
     qb_seeded, pbh_seeded, final_password = seed_configs(
         container_bin=container_bin,
@@ -814,7 +822,7 @@ def cmd_setup() -> None:
     )
 
     subprocess.run(
-        [*compose_cmd, "-f", str(COMPOSE_FILE), "--env-file", str(ENV_FILE), "up", "-d"],
+        [*compose_cmd, "-f", str(COMPOSE_FILE), "--env-file", str(env_file), "up", "-d"],
         check=True,
     )
 
@@ -829,22 +837,38 @@ def cmd_setup() -> None:
     )
 
 
-def cmd_check() -> None:
-    cfg = load_config()
-    media_dir = resolve_path(cfg.get("MEDIA_DIR", "./media"))
+def cmd_check(env_file: Path) -> None:
+    cfg = load_config(env_file)
+    media_dir = resolve_path(cfg.get("MEDIA_DIR", "./media"), env_file.parent)
     run_check(cfg=cfg, media_dir=media_dir, wait=False)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bootstrap and health-check ani-stack.")
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="Path to runtime .env file (default: .env next to setup.py)",
+    )
     subparsers = parser.add_subparsers(dest="command")
-    subparsers.add_parser("check", help="Check hardlinks and service reachability")
+    check_parser = subparsers.add_parser("check", help="Check hardlinks and service reachability")
+    check_parser.add_argument(
+        "--env-file",
+        dest="sub_env_file",
+        type=Path,
+        default=None,
+        help="Path to runtime .env file (default: .env next to setup.py)",
+    )
     args = parser.parse_args()
 
+    selected_env = getattr(args, "sub_env_file", None) or args.env_file or DEFAULT_ENV_FILE
+    env_file = selected_env.expanduser().resolve()
+
     if args.command == "check":
-        cmd_check()
+        cmd_check(env_file)
     else:
-        cmd_setup()
+        cmd_setup(env_file)
 
 
 if __name__ == "__main__":
