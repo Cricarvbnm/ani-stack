@@ -70,7 +70,9 @@ def detect_runtime() -> Tuple[str, List[str]]:
         return "podman", ["podman-compose"]
     if shutil.which("podman") and cmd_succeeds(["podman", "compose", "version"]):
         return "podman", ["podman", "compose"]
-    sys.exit("ERROR: docker compose / docker-compose / podman-compose / podman compose is required.")
+    sys.exit(
+        "ERROR: docker compose / docker-compose / podman-compose / podman compose is required."
+    )
 
 
 def is_rootless_podman(container_bin: str) -> bool:
@@ -587,8 +589,7 @@ def seed_configs(
     # write INITIAL_CREDENTIALS.txt when a credential-bearing config is newly seeded, so
     # a Jellyfin-only network.xml seed never overwrites existing credentials.
     needs_password = any(
-        not (config_dir / rel).exists()
-        for rel in (QB_CONF_REL, PBH_CONF_REL, ANIRSS_CONF_REL)
+        not (config_dir / rel).exists() for rel in (QB_CONF_REL, PBH_CONF_REL, ANIRSS_CONF_REL)
     )
     if needs_password and not password:
         password = generate_password()

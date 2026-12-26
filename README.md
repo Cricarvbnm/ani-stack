@@ -1,34 +1,89 @@
 # ani-stack
 
-基于 Docker / Podman Compose 的追番下载与播放套件，包含 **qBittorrent**、**PeerBanHelper**、**ANI-RSS** 和 **Jellyfin**。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-`./setup.py` 负责首次初始化与服务串联（需 Python 3.8+ 及 Docker Compose / Podman Compose）：统一 `MEDIA_DIR:/media` 单挂载点与 `host` 网络，生成 qBittorrent 初始密码并关闭同 IP 多连接，自动把 PeerBanHelper 与 ANI-RSS 接到 qBittorrent。后续修改密码或各服务设置直接在对应 WebUI 中进行。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/Cricarvbnm/ani-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/Cricarvbnm/ani-stack/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-%3E%3D3.8-blue.svg)](setup.py)
+[![Docker / Podman](https://img.shields.io/badge/compose-Docker%20%7C%20Podman-2496ED.svg)](compose.yml)
 
-## 快速开始
+A minimal Docker / Podman Compose stack for automated anime downloading and playback, bundling **qBittorrent**, **PeerBanHelper**, **ANI-RSS**, and **Jellyfin**.
+
+`./setup.py` (Python 3.8+ stdlib only) handles one-time bootstrap and cross-service wiring: a unified `MEDIA_DIR:/media` mount for atomic hardlinks, `host` networking, generated qBittorrent credentials with `MultiConnectionsPerIp=false`, and automatic API linking for PeerBanHelper and ANI-RSS. Subsequent changes are made directly inside each service's WebUI.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    RSS["ANI-RSS (:7789)"] -->|"API key (add task)"| QB["qBittorrent (:8080 / BT :6881)"]
+    PBH["PeerBanHelper (:9898)"] <-->|"API key (ban peers)"| QB
+    QB -->|"download"| DL["/media/downloads"]
+    RSS -->|"hardlink / organize"| ANIME["/media/anime"]
+    DL -.->|"same mount (hardlink)"| ANIME
+    ANIME -->|"library scan & stream"| JF["Jellyfin (:8096)"]
+```
+
+## Quick Start
+
+Requires Python 3.8+ and Docker Compose or Podman Compose.
+
+### Interactive setup
 
 ```bash
 ./setup.py
 ```
 
-按提示输入媒体目录、配置目录与初始密码（留空自动随机生成）。首次初始化的凭据会保存到 `${CONFIG_DIR}/INITIAL_CREDENTIALS.txt`（权限 `0600`）。
+Follow the prompts for the media directory, config directory, and initial admin password (leave blank to auto-generate). Generated credentials are written to `${CONFIG_DIR}/INITIAL_CREDENTIALS.txt` with mode `0600`.
 
-启动完成后，打开 Jellyfin 完成初始向导，将番剧媒体库指向 `/media/anime`。
+### Non-interactive / custom `--env-file`
 
-## 服务与默认端口
+You can pre-create an `.env` file and pass `--env-file`, along with optional environment variables `ADMIN_USER` and `ADMIN_PASSWORD`:
 
-| 服务 | 默认端口 | 环境变量 | 镜像 |
+```bash
+cp .env.example /path/to/stack/.env
+ADMIN_USER=admin ADMIN_PASSWORD="your-password" ./setup.py --env-file /path/to/stack/.env
+```
+
+Relative paths inside an external `--env-file` are resolved against that `.env` file's parent directory and written as absolute paths so read-only `compose.yml` checkouts (e.g. `/nix/store`) work cleanly.
+
+After startup, open Jellyfin (`http://127.0.0.1:8096`) to finish the initial wizard and point the anime library to `/media/anime`.
+
+## Services & Default Ports
+
+| Service | Default Port | Env Var | Image |
 | --- | --- | --- | --- |
-| qBittorrent | `8080`（BT `6881`） | `QB_PORT` / `QB_BT_PORT` | `qbittorrentofficial/qbittorrent-nox` |
+| qBittorrent | `8080` (BT `6881`) | `QB_PORT` / `QB_BT_PORT` | `qbittorrentofficial/qbittorrent-nox` |
 | PeerBanHelper | `9898` | `PBH_PORT` | `ghostchu/peerbanhelper` |
 | ANI-RSS | `7789` | `ANIRSS_PORT` | `wushuo894/ani-rss` |
 | Jellyfin | `8096` | `JELLYFIN_PORT` | `jellyfin/jellyfin` |
 
-## 目录结构
+## Configuration
+
+Copy or edit `.env` (see [.env.example](.env.example)):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MEDIA_DIR` | `./media` | Host directory mounted as `/media` in containers |
+| `CONFIG_DIR` | `./config` | Host directory storing per-service configs |
+| `PUID` / `PGID` | `1000` / `1000` | File ownership UID/GID (auto-set to `0:0` on rootless Podman) |
+| `TZ` | `Asia/Shanghai` | Container timezone |
+| `QB_PORT` / `QB_BT_PORT` | `8080` / `6881` | qBittorrent WebUI and BitTorrent ports |
+| `PBH_PORT` | `9898` | PeerBanHelper WebUI port |
+| `ANIRSS_PORT` | `7789` | ANI-RSS WebUI port |
+| `JELLYFIN_PORT` | `8096` | Jellyfin HTTP port |
+| `QBITTORRENT_TAG` | `5.3.1-1` | qBittorrent image tag |
+| `PBH_TAG` | `v9.7.2` | PeerBanHelper image tag |
+| `ANIRSS_TAG` | `v4.1.4` | ANI-RSS image tag |
+| `JELLYFIN_TAG` | `10.11.10` | Jellyfin image tag |
+
+> **Rootless Podman**: Inside rootless Podman user namespaces, container UID/GID `0:0` maps directly to your invoking host user, so `./setup.py` automatically writes `PUID=0` and `PGID=0`.
+
+## Directory Structure
 
 ```text
-${MEDIA_DIR}/                  # 挂载为容器内 /media（同盘支持硬链接）
-├── downloads/                 # qBittorrent 默认下载目录
-└── anime/                     # ANI-RSS 整理目录 / Jellyfin 番剧库
+${MEDIA_DIR}/                  # Mounted as /media (single mount enables hardlinks)
+├── downloads/                 # qBittorrent default download directory
+└── anime/                     # ANI-RSS organized library / Jellyfin anime library
 
 ${CONFIG_DIR}/
 ├── qbittorrent/
@@ -37,26 +92,65 @@ ${CONFIG_DIR}/
 ├── jellyfin/
 │   ├── config/
 │   └── cache/
-└── INITIAL_CREDENTIALS.txt    # 首次生成的初始凭据
+└── INITIAL_CREDENTIALS.txt    # Generated once (mode 0600)
 ```
 
-## 健康检查
+## Health Check
 
 ```bash
 ./setup.py check
+# or with a custom env file:
+./setup.py check --env-file /path/to/stack/.env
 ```
 
-检查 `/media/downloads` 与 `/media/anime` 之间的硬链接以及四个服务的连通性。
+Verifies hardlink support between `${MEDIA_DIR}/downloads` and `${MEDIA_DIR}/anime` as well as reachability of all four services.
 
-## 升级
+> Because these services are loosely coupled rather than strictly startup-ordered, `compose.yml` intentionally omits container-level `healthcheck` directives and relies on `./setup.py check` for end-to-end verification.
 
-1. 备份 `${CONFIG_DIR}`。
-2. 更新 `.env` 中的镜像 tag（未使用 `.env` 时再更新 `compose.yml`）。
-3. 拉取并重启：
+## Customization
+
+To enable Jellyfin hardware transcoding (`/dev/dri`) or pass proxy environment variables without editing `compose.yml`, use a `compose.override.yml` file:
+
+```yaml
+services:
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri
+    env_file:
+      - ./proxy.env
+```
+
+## Upgrade
+
+1. Back up `${CONFIG_DIR}`.
+2. Update image tags in `.env`.
+3. Pull and recreate containers:
 
 ```bash
 docker compose pull && docker compose up -d
 ./setup.py check
 ```
 
-使用 Podman 时可执行 `podman-compose pull && podman-compose up -d`。
+For Podman, run `podman-compose pull && podman-compose up -d`.
+
+## Troubleshooting
+
+- **Port conflict during setup**: `./setup.py` checks ports before writing configs. Change the conflicting `*_PORT` value in `.env` or stop the process using that port.
+- **Hardlink check fails**: Ensure `downloads/` and `anime/` live under the same `MEDIA_DIR` filesystem mount (not separate bind mounts).
+- **Resetting a single service**: Stop the stack, delete `${CONFIG_DIR}/<service>`, and re-run `./setup.py` (existing services are skipped thanks to seed-once behavior).
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v
+uvx ruff check .
+uvx ruff format --check .
+```
+
+## Security
+
+All services use `network_mode: host`, binding ports directly on the host network. Do not expose them directly to the public internet—restrict access with a firewall, a private mesh network (such as Tailscale), or an authenticated reverse proxy.
+
+## License
+
+[MIT](LICENSE)

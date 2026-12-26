@@ -2,3 +2,5 @@
 config/
 media/
 __pycache__/
+.ruff_cache/
+*.pyc
