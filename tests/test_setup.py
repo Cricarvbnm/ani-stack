@@ -79,11 +79,52 @@ class TestEnvHelpers(unittest.TestCase):
                 self.assertIn("PUID=1000", text)
                 self.assertIn("EXTRA=1", text)
 
-                cfg = setup.load_config(target)
+                cfg = setup.load_config(target, env={})
                 self.assertEqual(cfg["MEDIA_DIR"], "/mnt/my media")
                 self.assertEqual(cfg["PUID"], "1000")
                 self.assertEqual(cfg["CUSTOM"], "default")
                 self.assertEqual(cfg["EXTRA"], "1")
+                self.assertEqual(cfg["ADMIN_USER"], "admin")
+                self.assertEqual(cfg["ADMIN_PASSWORD"], "")
+
+    def test_load_config_unified_precedence_and_whitelist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            example = base / ".env.example"
+            target = base / ".env"
+            example.write_text(
+                "MEDIA_DIR=./media\nQB_PORT=8080\n",
+                encoding="utf-8",
+            )
+            target.write_text(
+                "QB_PORT=18080\nADMIN_USER=from-file\nADMIN_PASSWORD=file-pw\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(setup, "ENV_EXAMPLE", example):
+                cfg = setup.load_config(
+                    target,
+                    env={
+                        "QB_PORT": "28080",
+                        "MEDIA_DIR": "",
+                        "ADMIN_USER": "from-env",
+                        "ADMIN_PASSWORD": "env-pw",
+                        "UNRELATED_HOST_VAR": "should-ignore",
+                    },
+                )
+                self.assertEqual(cfg["QB_PORT"], "28080")
+                self.assertEqual(cfg["MEDIA_DIR"], "./media")
+                self.assertEqual(cfg["ADMIN_USER"], "from-env")
+                self.assertEqual(cfg["ADMIN_PASSWORD"], "env-pw")
+                self.assertNotIn("UNRELATED_HOST_VAR", cfg)
+
+                # Empty string in os.environ must not wipe non-empty .env values.
+                cfg_empty_env = setup.load_config(
+                    target,
+                    env={"QB_PORT": "", "ADMIN_PASSWORD": "", "ADMIN_USER": "   "},
+                )
+                self.assertEqual(cfg_empty_env["QB_PORT"], "18080")
+                self.assertEqual(cfg_empty_env["ADMIN_PASSWORD"], "file-pw")
+                self.assertEqual(cfg_empty_env["ADMIN_USER"], "admin")
 
 
 class TestCredentialsAndYamlPatch(unittest.TestCase):
@@ -131,6 +172,16 @@ class TestCredentialsAndYamlPatch(unittest.TestCase):
 
 
 class TestSeeding(unittest.TestCase):
+    def test_needs_credential_seed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "config"
+            self.assertTrue(setup.needs_credential_seed(cfg_dir))
+            for rel in (setup.QB_CONF_REL, setup.PBH_CONF_REL, setup.ANIRSS_CONF_REL):
+                path = cfg_dir / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("ok", encoding="utf-8")
+            self.assertFalse(setup.needs_credential_seed(cfg_dir))
+
     def test_seed_qb_anirss_jellyfin_and_seed_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_dir = Path(tmp) / "config"

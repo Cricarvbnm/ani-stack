@@ -37,10 +37,13 @@ flowchart LR
 
 ### 非交互 / 指定 `--env-file`
 
-可提前准备好 `.env` 文件，通过 `--env-file` 指定路径，并配合环境变量 `ADMIN_USER` 与 `ADMIN_PASSWORD`：
+所有变量（包括 `ADMIN_USER` 与 `ADMIN_PASSWORD`）均遵循与 Docker Compose 一致的统一优先级：**进程环境变量 > `.env` > `.env.example` 默认值**。
+
+首次初始化时，若 `ADMIN_PASSWORD` 为空，`./setup.py` 会在终端交互提示输入（直接回车或非交互运行时自动生成随机密码）：
 
 ```bash
 cp .env.example /path/to/stack/.env
+# 写在 .env 中，或直接通过环境变量覆盖：
 ADMIN_USER=admin ADMIN_PASSWORD="your-password" ./setup.py --env-file /path/to/stack/.env
 ```
 
@@ -75,6 +78,8 @@ ADMIN_USER=admin ADMIN_PASSWORD="your-password" ./setup.py --env-file /path/to/s
 | `PBH_TAG` | `v9.7.2` | PeerBanHelper 镜像版本标签 |
 | `ANIRSS_TAG` | `v4.1.4` | ANI-RSS 镜像版本标签 |
 | `JELLYFIN_TAG` | `10.11.10` | Jellyfin 镜像版本标签 |
+| `ADMIN_USER` | `admin` | 可选初始管理员用户名（仅首次初始化生效） |
+| `ADMIN_PASSWORD` | *（提示 / 随机）* | 可选初始管理员密码（仅首次初始化生效；为空且在交互终端时提示输入，否则自动随机生成） |
 
 > **Rootless Podman**：在 rootless Podman 的 user namespace 中，容器内 `0:0` 直接映射为当前宿主机用户，`./setup.py` 会自动写入 `PUID=0` 和 `PGID=0`。
 

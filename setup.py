@@ -156,13 +156,24 @@ def write_env_from_example(env_file: Path, overrides: Dict[str, str]) -> None:
     print(f"[SEED] {env_file}")
 
 
-def load_config(env_file: Path) -> Dict[str, str]:
+EXTRA_CONFIG_DEFAULTS: Dict[str, str] = {
+    "ADMIN_USER": "admin",
+    "ADMIN_PASSWORD": "",
+}
+
+
+def load_config(env_file: Path, env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     if not env_file.is_file():
         sys.exit(f"ERROR: {env_file} not found. Run ./setup.py first.")
-    defaults = parse_env_file(ENV_EXAMPLE)
-    current = parse_env_file(env_file)
-    merged = dict(defaults)
-    merged.update(current)
+    # Precedence matches Docker Compose: process env > .env > .env.example defaults.
+    merged = dict(EXTRA_CONFIG_DEFAULTS)
+    merged.update(parse_env_file(ENV_EXAMPLE))
+    merged.update(parse_env_file(env_file))
+    env_map = os.environ if env is None else env
+    for key in list(merged.keys()):
+        if key in env_map and env_map[key] != "":
+            merged[key] = env_map[key]
+    merged["ADMIN_USER"] = merged.get("ADMIN_USER", "").strip() or "admin"
     return merged
 
 
@@ -575,6 +586,12 @@ def write_initial_credentials(
     print(f"[SEED] {creds} (mode 0600)")
 
 
+def needs_credential_seed(config_dir: Path) -> bool:
+    return any(
+        not (config_dir / rel).exists() for rel in (QB_CONF_REL, PBH_CONF_REL, ANIRSS_CONF_REL)
+    )
+
+
 def seed_configs(
     container_bin: str,
     cfg: Dict[str, str],
@@ -588,10 +605,7 @@ def seed_configs(
     # Seed-once does not parse existing qBittorrent.conf. Only generate a password and
     # write INITIAL_CREDENTIALS.txt when a credential-bearing config is newly seeded, so
     # a Jellyfin-only network.xml seed never overwrites existing credentials.
-    needs_password = any(
-        not (config_dir / rel).exists() for rel in (QB_CONF_REL, PBH_CONF_REL, ANIRSS_CONF_REL)
-    )
-    if needs_password and not password:
+    if needs_credential_seed(config_dir) and not password:
         password = generate_password()
 
     api_key = qb_api_key()
@@ -766,15 +780,12 @@ def run_check(
 
 def cmd_setup(env_file: Path) -> None:
     container_bin, compose_cmd = detect_runtime()
-    admin_user = os.environ.get("ADMIN_USER", "admin").strip() or "admin"
-    admin_password = os.environ.get("ADMIN_PASSWORD", "")
 
     if env_file.is_file():
         print(f"Using existing {env_file}")
     else:
         raw_media = input("Media directory [./media]: ").strip() or "./media"
         raw_config = input("Config directory [./config]: ").strip() or "./config"
-        admin_password = getpass.getpass("Initial admin password (leave blank to auto-generate): ")
 
         if env_file.parent != ROOT_DIR:
             # Compose resolves relative bind-mount paths against compose.yml's directory,
@@ -812,6 +823,11 @@ def cmd_setup(env_file: Path) -> None:
     check_port_conflicts(cfg)
     media_dir = resolve_path(cfg.get("MEDIA_DIR", "./media"), env_file.parent)
     config_dir = resolve_path(cfg.get("CONFIG_DIR", "./config"), env_file.parent)
+
+    admin_user = cfg["ADMIN_USER"]
+    admin_password = cfg["ADMIN_PASSWORD"]
+    if not admin_password and needs_credential_seed(config_dir) and sys.stdin.isatty():
+        admin_password = getpass.getpass("Initial admin password (leave blank to auto-generate): ")
 
     qb_seeded, pbh_seeded, final_password = seed_configs(
         container_bin=container_bin,

@@ -37,10 +37,13 @@ Follow the prompts for the media directory, config directory, and initial admin 
 
 ### Non-interactive / custom `--env-file`
 
-You can pre-create an `.env` file and pass `--env-file`, along with optional environment variables `ADMIN_USER` and `ADMIN_PASSWORD`:
+All variables (including `ADMIN_USER` and `ADMIN_PASSWORD`) follow the same precedence as Docker Compose: **process environment > `.env` > `.env.example` defaults**.
+
+If `ADMIN_PASSWORD` is empty during the first seed, `./setup.py` prompts interactively (press Enter, or run non-interactively, to auto-generate a random password):
 
 ```bash
 cp .env.example /path/to/stack/.env
+# Either set ADMIN_USER / ADMIN_PASSWORD in .env, or override via process env:
 ADMIN_USER=admin ADMIN_PASSWORD="your-password" ./setup.py --env-file /path/to/stack/.env
 ```
 
@@ -75,6 +78,8 @@ Copy or edit `.env` (see [.env.example](.env.example)):
 | `PBH_TAG` | `v9.7.2` | PeerBanHelper image tag |
 | `ANIRSS_TAG` | `v4.1.4` | ANI-RSS image tag |
 | `JELLYFIN_TAG` | `10.11.10` | Jellyfin image tag |
+| `ADMIN_USER` | `admin` | Optional initial admin username (first seed only) |
+| `ADMIN_PASSWORD` | *(prompt / random)* | Optional initial admin password (first seed only; prompts when empty in a TTY, otherwise auto-generates) |
 
 > **Rootless Podman**: Inside rootless Podman user namespaces, container UID/GID `0:0` maps directly to your invoking host user, so `./setup.py` automatically writes `PUID=0` and `PGID=0`.
 
